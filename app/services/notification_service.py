@@ -11,6 +11,18 @@ TIMEOUT_SECONDS = 10.0
 UNCONFIRMED = "pedido aceite, bloqueio não confirmado"
 N8N_SECRET_HEADER = "X-NetSentinel-Secret"  # noqa: S105 (nome do cabeçalho, não um segredo)
 
+# Aegis SOAR: nível de risco do NetSentinel -> severidade do Aegis.
+RISK_ORDER = ("BAIXO", "MÉDIO", "ALTO", "CRÍTICO")
+AEGIS_SEVERITY = {"BAIXO": "LOW", "MÉDIO": "MEDIUM", "ALTO": "HIGH", "CRÍTICO": "CRITICAL"}
+# Tipo de ameaça -> event_type do Aegis, que escolhe o playbook (ação e duração).
+AEGIS_EVENT_TYPES = {
+    "Port Scan": "port_scan",
+    "Brute Force": "brute_force",
+    "DDoS": "ddos",
+    "Malware": "malware",
+    "Phishing": "phishing",
+}
+
 
 def _post(
     name: str, url: str, payload: dict, headers: dict[str, str] | None = None
@@ -50,9 +62,55 @@ def _send_chat_alert(message: str) -> None:
         )
 
 
+def _aegis_event_type(threat_type: str) -> str:
+    known = AEGIS_EVENT_TYPES.get(threat_type)
+    if known:
+        return known
+    slug = "_".join("".join(c if c.isalnum() else " " for c in threat_type.lower()).split())
+    return slug[:60] or "other"
+
+
+def send_to_aegis(threat: dict) -> bool:
+    """Envia o incidente ao Aegis SOAR, que decide se e como conter o IP.
+
+    Só vão incidentes com risco igual ou acima de AEGIS_MIN_RISK; INDETERMINADO nunca vai,
+    porque a IA não chegou a uma conclusão. O Aegis aplica os próprios guardrails, junta
+    alertas repetidos do mesmo IP e pede aprovação humana antes de agir.
+    Devolve True se o Aegis aceitou o incidente.
+    """
+    if not (settings.AEGIS_URL and settings.AEGIS_API_KEY):
+        return False
+    level = threat.get("risk_level")
+    if level not in AEGIS_SEVERITY:
+        return False
+    if RISK_ORDER.index(level) < RISK_ORDER.index(settings.AEGIS_MIN_RISK):
+        return False
+
+    payload = {
+        "source_sensor": "netsentinel",
+        "event_type": _aegis_event_type(threat.get("threat_type") or ""),
+        "target_ip": threat["ip_address"],
+        "severity": AEGIS_SEVERITY[level],
+        "metadata": {
+            "netsentinel_threat_id": threat.get("id"),
+            "threat_type": threat.get("threat_type"),
+            "country_code": threat.get("country_code"),
+            "as_org": threat.get("as_org"),
+        },
+    }
+    response = _post(
+        "Aegis",
+        f"{settings.AEGIS_URL.rstrip('/')}/api/incidents",
+        payload,
+        {"Authorization": f"Bearer {settings.AEGIS_API_KEY}"},
+    )
+    return response is not None
+
+
 def notify_threat(threat: dict) -> None:
-    """Envia todas as ameaças ao n8n e alerta o chat apenas nas de risco alto."""
+    """Envia todas as ameaças ao n8n, as relevantes ao Aegis e alerta o chat nas de risco alto."""
     _send_to_n8n({"event": "threat.analyzed", **threat})
+    send_to_aegis(threat)
     if threat["risk_level"] in ALERT_LEVELS:
         _send_chat_alert(
             f"🚨 NetSentinel: risco {threat['risk_level']}\n"
