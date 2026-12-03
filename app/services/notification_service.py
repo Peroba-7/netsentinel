@@ -1,4 +1,5 @@
 import logging
+import re
 
 import httpx
 
@@ -14,6 +15,18 @@ N8N_SECRET_HEADER = "X-NetSentinel-Secret"  # noqa: S105 (nome do cabeçalho, n�
 # Aegis SOAR: nível de risco do NetSentinel -> severidade do Aegis.
 RISK_ORDER = ("BAIXO", "MÉDIO", "ALTO", "CRÍTICO")
 AEGIS_SEVERITY = {"BAIXO": "LOW", "MÉDIO": "MEDIUM", "ALTO": "HIGH", "CRÍTICO": "CRITICAL"}
+CVE_RE = re.compile(r"CVE-\d{4}-\d{4,}", re.IGNORECASE)
+
+
+def _extract_cve(threat: dict) -> str | None:
+    """Procura uma CVE na descrição e no parecer da IA, para o Aegis enriquecer."""
+    for field in ("description", "ai_analysis", "threat_type"):
+        m = CVE_RE.search(threat.get(field) or "")
+        if m:
+            return m.group(0).upper()
+    return None
+
+
 # Tipo de ameaça -> event_type do Aegis, que escolhe o playbook (ação e duração).
 AEGIS_EVENT_TYPES = {
     "Port Scan": "port_scan",
@@ -86,11 +99,13 @@ def send_to_aegis(threat: dict) -> bool:
     if RISK_ORDER.index(level) < RISK_ORDER.index(settings.AEGIS_MIN_RISK):
         return False
 
+    cve = _extract_cve(threat)
     payload = {
         "source_sensor": "netsentinel",
         "event_type": _aegis_event_type(threat.get("threat_type") or ""),
         "target_ip": threat["ip_address"],
         "severity": AEGIS_SEVERITY[level],
+        "cve": cve,
         "metadata": {
             "netsentinel_threat_id": threat.get("id"),
             "threat_type": threat.get("threat_type"),
