@@ -163,3 +163,97 @@ def test_block_payload_carries_reason(posts):
 )
 def test_normalize_threat_type(raw, expected):
     assert normalize_threat_type(raw) == expected
+
+
+# ---------- Aegis SOAR ----------
+
+
+@pytest.fixture
+def aegis(posts, monkeypatch):
+    monkeypatch.setattr(notifications.settings, "AEGIS_URL", "http://aegis:8080/")
+    monkeypatch.setattr(notifications.settings, "AEGIS_API_KEY", "aegis_chave-de-teste")
+    monkeypatch.setattr(notifications.settings, "AEGIS_MIN_RISK", "MÉDIO")
+    return posts
+
+
+def _aegis_calls(calls):
+    return [(json, headers) for url, json, headers in calls if url.startswith("http://aegis")]
+
+
+def test_relevant_threat_goes_to_aegis(aegis):
+    notifications.notify_threat(
+        {**THREAT, "id": 7, "risk_level": "ALTO", "threat_type": "Port Scan", "country_code": "BR"}
+    )
+
+    [(payload, headers)] = _aegis_calls(aegis)
+    assert payload["source_sensor"] == "netsentinel"
+    assert payload["event_type"] == "port_scan"
+    assert payload["target_ip"] == "10.0.0.1"
+    assert payload["severity"] == "HIGH"
+    assert payload["metadata"]["netsentinel_threat_id"] == 7
+    assert headers == {"Authorization": "Bearer aegis_chave-de-teste"}
+    # a URL com "/" no fim não gera "//"
+    assert "http://aegis:8080/api/incidents" in [url for url, *_ in aegis]
+
+
+@pytest.mark.parametrize("level", ["BAIXO", "INDETERMINADO"])
+def test_irrelevant_threat_does_not_go_to_aegis(aegis, level):
+    notifications.notify_threat({**THREAT, "risk_level": level})
+
+    assert _aegis_calls(aegis) == []
+
+
+def test_aegis_min_risk_is_respected(aegis, monkeypatch):
+    monkeypatch.setattr(notifications.settings, "AEGIS_MIN_RISK", "CRÍTICO")
+
+    assert notifications.send_to_aegis({**THREAT, "risk_level": "ALTO"}) is False
+    assert notifications.send_to_aegis({**THREAT, "risk_level": "CRÍTICO"}) is True
+
+
+def test_aegis_disabled_without_key(aegis, monkeypatch):
+    monkeypatch.setattr(notifications.settings, "AEGIS_API_KEY", "")
+
+    assert notifications.send_to_aegis({**THREAT, "risk_level": "CRÍTICO"}) is False
+    assert _aegis_calls(aegis) == []
+
+
+@pytest.mark.parametrize(
+    "threat_type,expected",
+    [
+        ("DDoS", "ddos"),
+        ("Brute Force", "brute_force"),
+        ("Ransomware em servidor", "ransomware_em_servidor"),
+        ("!!!", "other"),
+    ],
+)
+def test_aegis_event_type(threat_type, expected):
+    assert notifications._aegis_event_type(threat_type) == expected
+
+
+def test_aegis_failure_does_not_stop_chat_alert(monkeypatch, aegis):
+    def flaky_post(url, json, timeout, headers=None):
+        aegis.append((url, json, headers))
+        status = 503 if url.startswith("http://aegis") else 200
+        return httpx.Response(status, request=httpx.Request("POST", url))
+
+    monkeypatch.setattr(notifications.httpx, "post", flaky_post)
+
+    notifications.notify_threat({**THREAT, "risk_level": "CRÍTICO"})
+
+    assert "http://discord/hook" in [url for url, *_ in aegis]
+
+
+@pytest.mark.parametrize(
+    "raw,expected", [("medio", "MÉDIO"), ("CRITICO", "CRÍTICO"), ("ALTO", "ALTO")]
+)
+def test_aegis_min_risk_accepts_no_accents(raw, expected):
+    from app.config import Settings
+
+    assert Settings(_env_file=None, AEGIS_MIN_RISK=raw).AEGIS_MIN_RISK == expected
+
+
+def test_aegis_min_risk_rejects_unknown():
+    from app.config import Settings
+
+    with pytest.raises(ValueError):
+        Settings(_env_file=None, AEGIS_MIN_RISK="ENORME")

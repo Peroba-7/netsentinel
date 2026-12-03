@@ -48,12 +48,29 @@ class Settings(BaseSettings):
 
     API_URL: str = "http://127.0.0.1:8000"  # usado pelo dashboard
 
+    # Integração com o Aegis SOAR: incidentes analisados viram pedidos de contenção lá.
+    # Vazios, a integração fica desligada.
+    AEGIS_URL: str = ""
+    AEGIS_API_KEY: str = ""  # chave com o papel "sensor" no Aegis
+    # Risco mínimo enviado ao Aegis (BAIXO, MÉDIO, ALTO ou CRÍTICO). INDETERMINADO nunca vai.
+    AEGIS_MIN_RISK: str = "MÉDIO"
+
     @field_validator("API_KEY")
     @classmethod
     def _api_key_is_strong_or_disabled(cls, value: str) -> str:
         if value and len(value) < 16:
             raise ValueError("API_KEY deve ter pelo menos 16 caracteres, ou ficar vazia.")
         return value
+
+
+    @field_validator("AEGIS_MIN_RISK")
+    @classmethod
+    def _aegis_min_risk_is_known(cls, value: str) -> str:
+        # Aceita também sem acento (MEDIO, CRITICO), comum em ficheiros .env.
+        normalized = value.strip().upper().replace("MEDIO", "MÉDIO").replace("CRITICO", "CRÍTICO")
+        if normalized not in ("BAIXO", "MÉDIO", "ALTO", "CRÍTICO"):
+            raise ValueError("AEGIS_MIN_RISK deve ser BAIXO, MÉDIO, ALTO ou CRÍTICO.")
+        return normalized
 
 
 settings = Settings()

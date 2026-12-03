@@ -277,6 +277,27 @@ Todas estão em [.env.example](.env.example). O contêiner do dashboard só rece
 | `DISCORD_WEBHOOK_URL` | Não | Alertas de risco ALTO e CRÍTICO no Discord |
 | `TELEGRAM_BOT_TOKEN`, `TELEGRAM_CHAT_ID` | Não | Alertas de risco ALTO e CRÍTICO no Telegram |
 | `API_URL` | Dashboard | Endereço da API usado pelo dashboard |
+| `AEGIS_URL`, `AEGIS_API_KEY` | Não | Envia incidentes ao [Aegis SOAR](#integração-com-o-aegis-soar); vazias, desligam a integração |
+| `AEGIS_MIN_RISK` | Não | Risco mínimo enviado ao Aegis (`BAIXO`, `MEDIO`, `ALTO`, `CRITICO`); padrão `MEDIO` |
+
+## Integração com o Aegis SOAR
+
+Opcional. Depois da análise da IA, incidentes com risco a partir de `AEGIS_MIN_RISK` são enviados ao
+Aegis SOAR (`POST /api/incidents`), que aplica guardrails, junta alertas repetidos do mesmo IP,
+pede aprovação humana e regista tudo numa cadeia de auditoria. `INDETERMINADO` nunca é enviado.
+
+| NetSentinel | Aegis |
+|---|---|
+| Risco `BAIXO`, `MÉDIO`, `ALTO`, `CRÍTICO` | Severidade `LOW`, `MEDIUM`, `HIGH`, `CRITICAL` |
+| Tipo `Port Scan`, `Brute Force`, `DDoS`, `Malware`, `Phishing` | Playbook `port_scan`, `brute_force`, `ddos`, `malware`, `phishing` |
+| Outros tipos | Nome em minúsculas com `_` (ex.: `ransomware_em_servidor`) |
+
+1. No Aegis, crie uma chave com o papel `sensor`: `python -m src.cli criar netsentinel sensor`.
+2. Suba o Aegis aceitando ligações do Docker: `python -m uvicorn src.api.main:app --host 0.0.0.0 --port 8090`.
+3. No `.env` do NetSentinel: `AEGIS_URL=http://host.docker.internal:8090` e `AEGIS_API_KEY=<a chave>`.
+4. `docker compose up -d` para a API ler as variáveis novas.
+
+Uma falha ao contactar o Aegis fica só no log (`Falha ao notificar Aegis`) e não afeta a análise.
 
 ## Bloqueio de IPs (simulado)
 
@@ -484,6 +505,7 @@ Antes de usar fora desta máquina: troque o certificado interno por um de uma CA
 ## Próximos passos
 
 - [ ] Integração com um firewall real (`ufw` ou `iptables`)
+- [x] Envio de incidentes ao Aegis SOAR para contenção com aprovação humana
 - [x] Proxy com HTTPS (local, com Caddy)
 - [ ] Registro de auditoria e troca da própria senha
 - [ ] Fluxo do LangGraph com mais etapas, como enriquecimento de IPs
