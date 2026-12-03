@@ -56,6 +56,9 @@ def posts(monkeypatch):
     monkeypatch.setattr(notifications.httpx, "post", fake_post)
     monkeypatch.setattr(notifications.settings, "N8N_WEBHOOK_URL", "http://n8n/hook")
     monkeypatch.setattr(notifications.settings, "DISCORD_WEBHOOK_URL", "http://discord/hook")
+    # Isola do Aegis: por padrão desligado, a menos que o teste use a fixture 'aegis'.
+    monkeypatch.setattr(notifications.settings, "AEGIS_URL", "")
+    monkeypatch.setattr(notifications.settings, "AEGIS_API_KEY", "")
     return calls
 
 
@@ -136,7 +139,6 @@ def test_unblock_sends_unblock_event(posts):
     notifications.dispatch_unblock("10.0.0.1")
 
     assert posts[0][1] == {"event": "ip.unblock", "ip_address": "10.0.0.1"}
-
 
 
 def test_block_payload_carries_reason(posts):
@@ -257,3 +259,43 @@ def test_aegis_min_risk_rejects_unknown():
 
     with pytest.raises(ValueError):
         Settings(_env_file=None, AEGIS_MIN_RISK="ENORME")
+
+
+# ---------- Aegis: encaminhamento de CVE ----------
+
+
+def test_extract_cve_from_description():
+    t = {"description": "Exploração de CVE-2021-44228 no servidor", "ai_analysis": ""}
+    assert notifications._extract_cve(t) == "CVE-2021-44228"
+
+
+def test_extract_cve_from_analysis_when_absent_in_description():
+    t = {"description": "ataque", "ai_analysis": "parecer indica cve-2024-3400"}
+    assert notifications._extract_cve(t) == "CVE-2024-3400"
+
+
+def test_extract_cve_none_when_absent():
+    t = {"description": "port scan", "ai_analysis": "sem cve"}
+    assert notifications._extract_cve(t) is None
+
+
+def test_aegis_payload_carries_cve(aegis):
+    notifications.notify_threat(
+        {
+            **THREAT,
+            "id": 9,
+            "risk_level": "ALTO",
+            "threat_type": "Outro",
+            "description": "RCE via CVE-2021-44228 neste host",
+        }
+    )
+    [(payload, _headers)] = _aegis_calls(aegis)
+    assert payload["cve"] == "CVE-2021-44228"
+
+
+def test_aegis_payload_cve_is_none_without_cve(aegis):
+    notifications.notify_threat(
+        {**THREAT, "risk_level": "ALTO", "description": "port scan agressivo"}
+    )
+    [(payload, _headers)] = _aegis_calls(aegis)
+    assert payload["cve"] is None
